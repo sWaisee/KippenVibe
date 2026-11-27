@@ -210,6 +210,11 @@
   #prestige:disabled, #storybuy:disabled, #saiyan:disabled { opacity: 0.4; cursor: default; }
   #status { min-height: 1.3em; font-size: 0.9rem; text-align: center; }
   #stats { color: var(--dim); font-size: 0.8rem; text-align: center; }
+  /* 3D-Ansicht (kv3d.js) */
+  #viewpick { margin: -10px 0 18px; }
+  #world3dwrap { position: relative; width: min(980px, 96vw); }
+  #world3dwrap[hidden], #scenewrap[hidden] { display: none; }
+  #world3d { display: block; border: 1px solid #2a2f26; background: #080a07; cursor: crosshair; }
 </style>
 </head>
 <body>
@@ -225,8 +230,10 @@
 
   <div id="brands" class="picker" role="group" aria-label="Marke"></div>
   <div id="chars" class="picker" role="group" aria-label="Charakter"></div>
+  <div id="viewpick" class="picker"><button id="viewbtn" type="button">[ 3D-Ansicht ]</button></div>
 
   <main>
+    <div id="world3dwrap" hidden><canvas id="world3d" aria-label="3D-Ansicht der Raucherecke"></canvas></div>
     <div id="scenewrap">
       <pre id="hair" aria-hidden="true"></pre>
       <pre id="crown" aria-hidden="true"></pre>
@@ -2391,7 +2398,13 @@
 
   // Stellen im Berg, die gerade wirklich zu sehen sind: innerhalb der Szene und im Browserfenster.
   // Je Spalte der oberste sichtbare Stummel.
+  let view3d = false;            // true, solange die 3D-Ansicht (kv3d.js) läuft: dann wird die 2D-Szene nicht gezeichnet
   function visiblePileSpots() {
+    if (view3d) {                // in der 3D-Ansicht kann die Shiny-Kippe überall oben auf dem Berg liegen
+      const spots = [];
+      for (let i = 1; i < PILE_W - 1; i++) if (pile[i] > 0) spots.push({ col: i, k: pile[i] - 1 });
+      return spots;
+    }
     const r = sceneEl.getBoundingClientRect(), cs = getComputedStyle(sceneEl);
     const left = parseFloat(cs.borderLeftWidth) + parseFloat(cs.paddingLeft);
     const top = parseFloat(cs.borderTopWidth) + parseFloat(cs.paddingTop);
@@ -3091,9 +3104,10 @@
   // Taste gedrückt halten zählt nicht als Schnellklicken
   turboEl.addEventListener('keydown', e => { if (e.repeat) e.preventDefault(); });
 
-  turboEl.addEventListener('click', () => {
+  function turboClick() {
     if (phase === 'idle') startCig(); else { clicks.push(performance.now()); snd.turbo(Math.min(MAX_CPS, clicks.length)); }
-  });
+  }
+  turboEl.addEventListener('click', turboClick);
 
   function currentSpeed() {
     const now = performance.now();
@@ -3631,7 +3645,7 @@
     renderBoss();
   }
 
-  bossEl.addEventListener('pointerdown', () => {
+  function hitBoss() {
     if (!boss) return;
     bossEl.classList.add('hit');
     setTimeout(() => bossEl.classList.remove('hit'), 80);
@@ -3645,7 +3659,8 @@
     }
     snd.boss('hit');
     if (!damageBoss(bossClick())) renderBoss();
-  });
+  }
+  bossEl.addEventListener('pointerdown', hitBoss);
 
   // Rauch der Helfer (Extra-Kippe, Raucher, Maschine, ...)
   let loopTick = 0;
@@ -5386,7 +5401,7 @@
     addKippen(kps() * TICK / 1000);
     // ein Fehler im Bosskampf darf das Spiel nie anhalten
     try { bossTick(); } catch (e) { console.error('Bosskampf:', e); if (boss) endBoss(); }
-    if (render) { draw(); renderSpeed(speed); renderHud(); }
+    if (render) { if (!view3d) draw(); renderSpeed(speed); renderHud(); }
     if (loopTick % 55 === 0) save();
   }
 
@@ -5420,7 +5435,39 @@
   renderSpeed(1);
   renderHud();
   if (firstStart) startCutscene('intro');
+
+  // ---- Brücke für die 3D-Ansicht (kv3d.js) --------------------------------
+  // Die 3D-Ansicht liest hier den Spielstand und löst Aktionen nur über diese Funktionen aus.
+  // Die Spiellogik selbst bleibt komplett in dieser Datei.
+  window.KV = {
+    W, H, CIG_X, MOUTH_ROW, PILE_W, DOC_STOP, HOT, EMBER, METAL, WOOD, ALIEN, SHINY_COLORS,
+    HELPERS, LION_MANE, LION_FACE, LION_ROAR, MANE, LION, pile, owned,
+    get phase() { return phase; }, get t() { return t; }, get cigLen() { return cigLen; }, get pipe() { return pipe; },
+    get brand() { return brand; }, get char() { return char; }, get particles() { return particles; },
+    get pileCount() { return pileCount; }, get shiny() { return shiny; }, get drops() { return drops; },
+    get visitor() { return visitor; }, get doc() { return doc; }, get boss() { return boss; }, get cut() { return cut; },
+    get pukeT() { return pukeT; }, get saiyan() { return saiyan; }, get prestige() { return prestige; },
+    get spinning() { return spinning; }, get reels() { return reels; }, get packCount() { return counts[brand.id]; },
+    stages, helperCount, extraCount, extraGlow, cratesFor, lionRoars, face,
+    hat() {                      // aktuelle Kopfbedeckung wie in draw(); Super-Saiyajins tragen keine
+      if (saiyan) return null;
+      const fl = Math.floor(performance.now() / 180);
+      return (char.hatFrames ? char.hatFrames[fl % char.hatFrames.length] : char.hat)
+        || (brand.hatFrames ? brand.hatFrames[fl % brand.hatFrames.length] : brand.hat) || null;
+    },
+    turboClick, collectShiny, hitBoss,
+    collectDrop: i => collectDrop(i),
+    hitVisitor() {
+      if (visitor && !visitor.paid)
+        collectGuest({ name: visitor.v.name, bonus: visitor.v.bonus, x: visitor.x + visitor.w / 2, y: visitor.y - 1,
+          once: visitor.v.once ? visitor : null });
+    },
+    hitDoc() { if (doc) collectGuest({ name: 'Arzt', bonus: DOC_BONUS, x: doc.x + 3, y: H - 3 }); },
+    get view3d() { return view3d; },
+    set view3d(v) { view3d = !!v; if (!view3d) draw(); }
+  };
 })();
 </script>
+<script src="kv3d.js"></script>
 </body>
 </html>
